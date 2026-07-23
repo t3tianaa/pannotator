@@ -2,53 +2,108 @@
 <img src="pannotator.svg" alt="Pannotator Logo" width="300"/>
 </div>
 
-# Pannotator: prokaryotic genome annotation _at scale_
+# Pannotator
 
-Pannotator is a scalable and robust pangenome-based prokaryotic genome annotation tool, designed to efficiently process hundreds of genomes. It is built upon [Bakta](https://github.com/oschwengers/bakta) to reliably annotate **protein-coding** and **ncRNA** genes, while leveraging the workflow scalability and reproducibility of [Nextflow](https://www.nextflow.io/).
+Pannotator is a scalable pangenome-based tool for prokaryotic genome annotation, built to process collections of thousands of genomes. It wraps [Bakta](https://github.com/oschwengers/bakta) for annotation of protein-coding and ncRNA genes within a [Nextflow](https://www.nextflow.io/) workflow, providing portability and reproducible execution across compute environments. Rather than annotating each genome independently, Pannotator predicts coding sequences across the whole collection, clusters them by sequence identity, annotates a single representative per cluster, and propagates the result to all members, reducing redundant computation from per-genome to per-cluster while keeping annotations consistent across the pangenome.
 
-## Description
-
-- Pannotator orchestrates Bakta annotation steps in a modular Nextflow pipeline. It supports the annotation of ncRNA cis-regulatory regions, oriC/oriV/oriT, assembly gaps, as well as tRNA, tmRNA, rRNA, ncRNA genes, CRISPR, CDS and pseudogenes [via Bakta](https://github.com/oschwengers/bakta?tab=readme-ov-file#description).
-- To minimise redundant computation, Pannotator clusters CDS features across genomes and annotates only representative sequences from each cluster, propagating annotations back to cluster members.
+Pannotator is presented in more detail in our accompanying paper (tbd).
 
 ## Installation
 
 Prerequisites:
 
 - [Nextflow](https://www.nextflow.io/docs/latest/install.html) `>= 21.04.0`
-- [Conda](https://docs.conda.io/projects/conda/en/latest/user-guide/install/index.html) or [Docker](https://www.docker.com/get-started/)/[Singularity](https://sylabs.io/singularity/)
+- One of [Conda](https://docs.conda.io/), [Docker](https://www.docker.com/), or [Singularity](https://sylabs.io/singularity/) to supply the Bakta and MMseqs2 tools
 
-## Examples
+The pipeline pulls container images (Bakta and MMseqs2) automatically for the `standard` and `singularity` profiles. The `conda` profile builds an environment from `environment/pannotator.yaml`. No manual tool installation is required.
 
-Annotate a folder of isolate samples with a full pipeline. During the first run, the pipeline searches for a Bakta database in the working directory and, if none is found, downloads the `light` Bakta database by default:
+## Quick start
 
-```bash
-nextflow run main.nf --indir /path/to/folder/with/isolates/ -profile local
-```
-
-Change the output directory with the `--outdir` parameter.
+On the first run, if the Bakta database is not found at `--bakta_db`, a database of the type given by `--bakta_db_type` (`light` by default) is downloaded automatically.
 
 ```bash
-nextflow run main.nf --indir /path/to/folder/with/isolates/ -profile local --outdir test_run
+nextflow run main.nf --indir /path/to/assemblies/ -profile local
 ```
 
-For a richer output, save intermediate files with `--save_intermediate`
+## Input requirements
+
+- `--indir` must be a directory containing assemblies in FASTA format (optionally gzipped).
+- By default every file in the directory is treated as an input. Restrict this with `--infile_extension` (for example `--infile_extension .fasta`).
+
+## Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `--indir` | (required) | Directory of input FASTA assemblies. |
+| `--infile_extension` | `""` | Only files ending in this string are used as input. Empty means all files. |
+| `--outdir` | `./pannotator_results` | Output directory. |
+| `--save_intermediate` | `true` | Publish intermediate files (per-genome CDS/RNA predictions, clustering files, raw annotations) to `--outdir`. |
+| `--bakta_db` | `./bakta_db/db-light` or `./bakta_db/db` | Path to an existing Bakta database. If it does not exist, the database is downloaded here. |
+| `--bakta_db_type` | `light` | Bakta database type, `light` or `full`. Pseudogene detection runs only with `full`. |
+| `--bakta_args` | `""` | Extra arguments passed through to Bakta. |
+| `--mmseqs_command` | `easy-linclust` | MMseqs2 clustering command, `easy-linclust` or `easy-cluster`. |
+| `--mmseqs_args` | `--min-seq-id 1.0 -c 1.0` | Arguments passed to the MMseqs2 clustering command (see [Clustering](#clustering)). |
+| `--help` | | Print help and exit. |
+
+Nextflow `-profile` selects the execution and container environment. Profiles defined here are `standard` (default), `singularity`, `conda`, and `local`. Additional profiles (such as `docker`) are inherited from the [base config by PaM](https://github.com/sanger-pathogens/nextflow-commons/blob/master/configs/nextflow.config).
+
+## Clustering
+
+Coding sequences from all genomes are pooled into a single FASTA file and clustered with MMseqs2 before annotation. Clustering behaviour is controlled by two parameters: `--mmseqs_command` selects the algorithm, and `--mmseqs_args` is passed straight to that command.
+
+Clustering stringency is governed by two MMseqs2 options:
+
+- `--min-seq-id` sets the minimum pairwise sequence identity for two sequences to be placed in the same cluster. Use `0.90` for 90% identity and `0.95` for 95% identity. The default is `1.0`, so only identical sequences cluster together.
+- `-c` sets the required alignment coverage. The default here is `1.0` (full-length match), which pairs with the default 100%-identity clustering. When clustering below 100% identity, a coverage of `0.8` is the common choice, following UniRef-style clustering.
+
+`easy-linclust` runs linear-time clustering: it is faster and uses less memory, which suits large input sets, but it is less sensitive and may miss some distant matches. `easy-cluster` is more sensitive because it compares more sequence pairs, at higher runtime and memory cost. The default here is `easy-linclust`. For large collections keep `easy-linclust`; switch to `easy-cluster` when sensitivity matters more than speed.
+
+90% identity clustering:
 
 ```bash
-nextflow run main.nf --indir /path/to/folder/with/isolates/ -profile local --outdir test_run --save_intermediate
+nextflow run main.nf \
+    --indir /path/to/assemblies/ \
+    -profile local \
+    --mmseqs_command easy-linclust \
+    --mmseqs_args "--min-seq-id 0.9 -c 0.8"
 ```
 
-If you already have a Bakta database downloaded, pass it as a parameter. By default, the database is assumed to be of type `light`. Make sure to indicate the correct type if needed. This is required to run the annotation steps that rely on the full database, such as pseudogene search.
+95% identity clustering:
 
 ```bash
-nextflow run main.nf --indir /path/to/folder/with/isolates/ -profile local --outdir test_run --save_intermediate --bakta_db /path/to/full/Bakta/db/ --bakta_db_type full
+nextflow run main.nf \
+    --indir /path/to/assemblies/ \
+    -profile local \
+    --mmseqs_command easy-linclust \
+    --mmseqs_args "--min-seq-id 0.95 -c 0.8"
 ```
 
-Select among other execution profiles.
+## Output files
 
-- `standard` (default)
-- `docker`
-- `singularity`
-- `conda`
+All outputs are written under `--outdir` (default `./pannotator_results`). The per-sample directories from the final step are the main result; the other files are intermediates, published only when `--save_intermediate` is `true`.
 
-For more information regarding the profiles, please refer to the [base config by PaM](https://github.com/sanger-pathogens/nextflow-commons/blob/master/configs/nextflow.config).
+| Path | Description |
+|------|-------------|
+| `<sample_id>/` | Final per-genome Bakta annotation (CDS, RNA features, and short-ORF / extra search combined). |
+| `annotated_pkl/*.cds-annotated.pkl` | Per-genome CDS features with cluster annotations merged in. Always published. |
+| `CDSS_bakta/<sample>.cds-only.faa`, `.cds-only.pkl` | Per-genome CDS prediction. |
+| `RNAS_bakta/<sample>.rna-only.pkl` | Per-genome RNA prediction. |
+| `mmseqs_clustering_all_seqs.fasta`, `mmseqs_clustering_cluster.tsv`, `mmseqs_clustering_rep_seq.fasta` | MMseqs2 clustering: all sequences, cluster membership, and cluster representatives. |
+| `annotated_proteins_bakta/unique_proteins_annotation.json` | Bakta annotation of the representative proteins. |
+| `bulk_protein_annotations.json` | Representative-protein annotations reduced to a lookup keyed by protein hash. |
+| `cds_with_pseudogenes/*with_pseudogenes.pkl` | CDS features with pseudogenes, produced only when `--bakta_db_type full`. |
+
+## How the pipeline works
+
+1. Bakta database setup. If `--bakta_db` does not exist, the database of type `--bakta_db_type` is downloaded.
+2. CDS prediction. Bakta runs per genome in `--cds-only` mode, producing protein FASTA and a pickled feature object for each assembly.
+3. Clustering. Proteins from all genomes are pooled and clustered with MMseqs2, yielding one representative sequence per cluster.
+4. Representative annotation. Bakta annotates only the representative proteins (`bakta_proteins`). The resulting JSON is reduced to a per-protein lookup.
+5. Annotation merge. Each genome's CDS features are updated with the annotation of their cluster representative, keyed by protein hash.
+6. Pseudogene detection. With `--bakta_db_type full`, pseudogenes are detected across the annotated CDS set (`bakta_pseudo_bulk`). Skipped for the `light` database.
+7. RNA prediction. Bakta runs per genome in `--rna-only` mode.
+8. Short-ORF / extra search. For each genome, Bakta combines the assembly, its annotated CDS, and its RNA features in `--sorf-extra` mode to produce the final per-sample output.
+
+## License
+
+MIT. Copyright © 2024 Genome Research Ltd. See [LICENSE.md](LICENSE.md).
